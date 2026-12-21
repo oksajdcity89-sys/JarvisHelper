@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>J.A.R.V.I.S.</title>
+<style>
+:root{--c1:#00e5ff;--c2:#2979ff;--c3:#d500f9;--c4:#ff4081}
+*{box-sizing:border-box;margin:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%}
+body{font-family:system-ui,Roboto,sans-serif;background:#05080f;color:#e8f4ff;overflow:hidden}
+body.overlay,body.overlay html{background:transparent}
+body.overlay #app{display:none}
+
+#app{position:absolute;inset:0;overflow-y:auto;padding:calc(env(safe-area-inset-top,0px) + 28px) 20px 60px;
+  background:radial-gradient(120% 60% at 50% 0%,#0b2a4a 0%,#05080f 62%)}
+h1{text-align:center;font-weight:300;letter-spacing:.5em;font-size:22px;margin-top:6px;text-shadow:0 0 18px var(--c1)}
+.sub{text-align:center;opacity:.5;font-size:12px;letter-spacing:.2em;margin-top:6px}
+.reactor{width:150px;height:150px;margin:26px auto 20px;position:relative}
+.reactor i{position:absolute;inset:0;border-radius:50%;border:2px solid rgba(0,229,255,.55);
+  box-shadow:0 0 18px rgba(0,229,255,.45),inset 0 0 18px rgba(0,229,255,.25)}
+.reactor i:nth-child(2){inset:16px;border-style:dashed;animation:rot 12s linear infinite}
+.reactor i:nth-child(3){inset:34px;border-color:rgba(41,121,255,.8);animation:rot 6s linear infinite reverse}
+.reactor b{position:absolute;inset:58px;border-radius:50%;background:radial-gradient(#fff,#00e5ff 45%,transparent 72%);
+  opacity:.35;transition:.5s;animation:pulse 2.4s ease-in-out infinite}
+body.on .reactor b{opacity:1}
+@keyframes 
