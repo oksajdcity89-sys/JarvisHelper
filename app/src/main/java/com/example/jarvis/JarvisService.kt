@@ -7,34 +7,44 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.net.Uri
 import android.os.*
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.view.View
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
+import android.webkit.WebViewClient
 import org.json.JSONArray
 import org.json.JSONObject
+import org.vosk.Model
+import org.vosk.Recognizer
+import org.vosk.android.RecognitionListener
+import org.vosk.android.SpeechService
+import org.vosk.android.StorageService
+import java.io.IOException
 import java.util.Locale
 
 class JarvisService : Service(), TextToSpeech.OnInitListener {
 
-    companion object { @Volatile var running = false }
+    companion object {
+        @Volatile var running = false
+        @Volatile var debug = "запуск…"
+    }
 
     private val main = Handler(Looper.getMainLooper())
     private lateinit var wm: WindowManager
     private var web: WebView? = null
-    private var recognizer: SpeechRecognizer? = null
+    private var overlayReady = false
+    private var model: Model? = null
+    private var speech: SpeechService? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var alive = false
-    private var sessionActive = false
-    private var lastRms = 0L
     private var lastPartial = ""
-    private var errors = 0
+
+    private fun dbg(s: String) {
+        debug = "оверлей: ${if (overlayReady) "ок" else "НЕ загружен"} · $s"
+    }
 
     override fun onBind(i: Intent?): IBinder? = null
 
@@ -51,23 +61,26 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
 
         if (!alive) {
             alive = true; running = true
+            dbg("запускаюсь…")
             wm = getSystemService(WINDOW_SERVICE) as WindowManager
             tts = TextToSpeech(this, this)
-            // тяжёлое создаём с задержкой, чтобы интерфейс не замирал
             main.postDelayed({
-                if (alive) { addOverlay(); listenLoop(300) }
+                if (alive) { addOverlay(); loadModel() }
             }, 400)
         }
         return START_STICKY
     }
 
-    /* ---------- Оверлей: скрыт, пока Джарвис не активен ---------- */
+    /* ---------- Оверлей ---------- */
     private fun addOverlay() {
         val w = WebView(applicationContext).apply {
             setBackgroundColor(Color.TRANSPARENT)
             settings.javaScriptEnabled = true
             settings.mediaPlaybackRequiresUserGesture = false
             addJavascriptInterface(Bridge(), "Android")
+            webViewClient = object : WebViewClient() {
+                override fun onPageFinished(view: WebView?, url: String?) { overlayReady = true }
+            }
             visibility = View.INVISIBLE
             loadUrl("file:///android_asset/jarvis.html?mode=overlay")
         }
@@ -80,98 +93,72 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
                 WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT
         )
-        wm.addView(w, lp)
-        web = w
+        try {
+            wm.addView(w, lp)
+            w.onResume()
+            w.resumeTimers()
+            web = w
+        } catch (e: Exception) {
+            dbg("ОШИБКА оверлея: ${e.message}")
+        }
     }
 
     private fun js(code: String) = main.post { web?.evaluateJavascript(code, null) }
 
-    /* ---------- Прослушивание (один распознаватель, паузы при ошибках) ---------- */
-    private val recIntent by lazy {
-        Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
-        }
+    /* ---------- Офлайн-распознавание Vosk ---------- */
+    private fun loadModel() {
+        dbg("распаковываю голосовую модель (первый раз до минуты)…")
+        StorageService.unpack(this, "model", "model",
+            { m: Model ->
+                model = m
+                if (alive) startVosk()
+            },
+            { e: IOException -> dbg("ОШИБКА модели: ${e.message}") }
+        )
     }
 
-    private val startRunnable = Runnable { startListening() }
-
-    private fun listenLoop(delay: Long = 0) {
-        if (!alive) return
-        main.removeCallbacks(startRunnable)
-        main.postDelayed(startRunnable, delay)
-    }
-
-    private fun resetRecognizer() {
-        try { recognizer?.destroy() } catch (_: Exception) {}
-        recognizer = null
-    }
-
-    private fun startListening() {
+    private fun startVosk() {
         if (!alive) return
         try {
-            if (!SpeechRecognizer.isRecognitionAvailable(this)) { listenLoop(5000); return }
-            if (recognizer == null) {
-                recognizer = SpeechRecognizer.createSpeechRecognizer(this).also {
-                    it.setRecognitionListener(listener)
-                }
-            }
-            recognizer?.startListening(recIntent)
+            speech?.stop()
+            speech?.shutdown()
+            val rec = Recognizer(model, 16000.0f)
+            speech = SpeechService(rec, 16000.0f)
+            speech?.startListening(listener)
+            dbg("микрофон включён, говорите")
         } catch (e: Exception) {
-            resetRecognizer()
-            listenLoop(2000)
+            dbg("ОШИБКА микрофона: ${e.message}")
+            main.postDelayed({ startVosk() }, 3000)
         }
     }
 
     private val listener = object : RecognitionListener {
-        private fun text(b: Bundle?) =
-            b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: ""
-
-        override fun onPartialResults(b: Bundle?) {
-            val t = text(b)
+        override fun onPartialResult(hypothesis: String?) {
+            val t = try { JSONObject(hypothesis ?: "").optString("partial") } catch (e: Exception) { "" }
             if (t.isNotEmpty() && t != lastPartial) {
                 lastPartial = t
+                dbg("слышу: $t")
                 js("window.JarvisCore&&JarvisCore.onSpeech(${JSONObject.quote(t)},false)")
             }
         }
 
-        override fun onResults(b: Bundle?) {
-            errors = 0; lastPartial = ""
-            val t = text(b)
-            if (t.isNotEmpty()) js("window.JarvisCore&&JarvisCore.onSpeech(${JSONObject.quote(t)},true)")
-            listenLoop(100)
-        }
-
-        override fun onError(e: Int) {
+        override fun onResult(hypothesis: String?) {
             lastPartial = ""
-            when (e) {
-                SpeechRecognizer.ERROR_NO_MATCH,
-                SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> { errors = 0; listenLoop(100) }
-                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> stopSelf()
-                else -> {
-                    errors++
-                    resetRecognizer()
-                    listenLoop(minOf(500L * errors, 5000L))
-                }
+            val t = try { JSONObject(hypothesis ?: "").optString("text") } catch (e: Exception) { "" }
+            if (t.isNotEmpty()) {
+                dbg("итог: $t")
+                js("window.JarvisCore&&JarvisCore.onSpeech(${JSONObject.quote(t)},true)")
             }
         }
 
-        override fun onRmsChanged(v: Float) {
-            if (!sessionActive) return
-            val now = SystemClock.uptimeMillis()
-            if (now - lastRms > 80) {
-                lastRms = now
-                js("window.JarvisCore&&JarvisCore.onRms($v)")
-            }
+        override fun onFinalResult(hypothesis: String?) {}
+
+        override fun onError(exception: Exception?) {
+            dbg("ОШИБКА: ${exception?.message}")
+            main.postDelayed({ startVosk() }, 3000)
         }
 
-        override fun onReadyForSpeech(p: Bundle?) {}
-        override fun onBeginningOfSpeech() {}
-        override fun onBufferReceived(b: ByteArray?) {}
-        override fun onEndOfSpeech() {}
-        override fun onEvent(t: Int, b: Bundle?) {}
+        override fun onTimeout() {}
     }
 
     /* ---------- Голос ---------- */
@@ -190,10 +177,7 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     /* ---------- Мост JS → Android ---------- */
     inner class Bridge {
         @JavascriptInterface fun setActive(v: Boolean) {
-            main.post {
-                sessionActive = v
-                web?.visibility = if (v) View.VISIBLE else View.INVISIBLE
-            }
+            main.post { web?.visibility = if (v) View.VISIBLE else View.INVISIBLE }
         }
 
         @JavascriptInterface fun speak(text: String, id: Int) {
@@ -235,7 +219,8 @@ class JarvisService : Service(), TextToSpeech.OnInitListener {
     override fun onDestroy() {
         alive = false; running = false
         main.removeCallbacksAndMessages(null)
-        resetRecognizer()
+        try { speech?.stop(); speech?.shutdown() } catch (_: Exception) {}
+        try { model?.close() } catch (_: Exception) {}
         tts?.shutdown()
         web?.let {
             try { wm.removeView(it) } catch (_: Exception) {}
