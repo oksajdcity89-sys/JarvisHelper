@@ -46,37 +46,74 @@ body.on .reactor b{opacity:1}
 button{background:linear-gradient(90deg,var(--c2),var(--c1));border:0;color:#001018;font-weight:600;border-radius:12px;padding:11px 14px;font-size:14px}
 #log{font:11px/1.5 monospace;opacity:.6;max-height:130px;overflow:auto;margin-top:10px;white-space:pre-wrap}
 
-/* ---------- Рамка по краям экрана (лёгкая, вращается через transform) ---------- */
-#edge{position:fixed;inset:0;pointer-events:none;opacity:0;visibility:hidden;z-index:50;
-  transition:opacity .6s,visibility 0s .6s}
-#edge.show{opacity:1;visibility:visible;transition:opacity .6s}
-.ring{position:absolute;inset:0;border-radius:40px;overflow:hidden;padding:4px;
-  -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;
-  mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0)}
-.ring.glow{padding:18px;opacity:.3}
-.ring i{position:absolute;left:50%;top:50%;width:200vmax;height:200vmax;margin:-100vmax 0 0 -100vmax;
-  background:conic-gradient(#00e5ff,#2979ff,#d500f9,#ff4081,#ffab40,#00e5ff);
-  animation:spin 4s linear infinite;will-change:transform}
-#edge:not(.show) .ring i{animation-play-state:paused}
-@keyframes spin{to{transform:rotate(360deg)}}
+/* ================= ШАР В СТИЛЕ LIQUID GLASS ================= */
+#sheet{position:fixed;left:0;right:0;bottom:0;height:480px;z-index:60;pointer-events:none;
+  visibility:hidden;transition:visibility 0s .8s}
+#sheet.show{visibility:visible;transition:none}
+#sheet:not(.show) *{animation-play-state:paused!important}
 
-#sheet{position:fixed;left:0;right:0;bottom:0;height:340px;z-index:60;pointer-events:none;
-  visibility:hidden;transform:translateY(110%);will-change:transform;
-  transition:transform .6s cubic-bezier(.2,.9,.25,1.05),visibility 0s .6s}
-#sheet.show{visibility:visible;transform:translateY(0);transition:transform .6s cubic-bezier(.2,.9,.25,1.05)}
-#shade{position:absolute;inset:0;background:
-  radial-gradient(90% 70% at 50% 100%,rgba(120,60,255,.45),transparent 70%),
-  linear-gradient(to top,rgba(8,6,30,.88),transparent)}
-#said{position:absolute;left:24px;right:24px;bottom:200px;text-align:center;font-size:26px;font-weight:500;line-height:1.25;
-  text-shadow:0 2px 12px rgba(0,0,0,.7);min-height:34px;color:#fff}
+/* текст, который вы говорите */
+#saidwrap{position:absolute;left:20px;right:20px;bottom:300px;text-align:center}
+#said{display:inline-block;max-width:100%;padding:10px 18px;border-radius:22px;
+  background:rgba(14,18,40,.42);font-size:24px;font-weight:500;line-height:1.25;color:#fff;
+  text-shadow:0 1px 8px rgba(0,0,0,.5);opacity:0;transform:translateY(10px);transition:opacity .3s,transform .3s}
+#said:empty{display:none}
+#said:not(:empty){opacity:1;transform:none}
 #said .w{display:inline-block;margin:0 .18em}
 #said .w.n{animation:wordIn .3s cubic-bezier(.2,.9,.3,1.3) both}
-@keyframes wordIn{from{opacity:0;transform:translateY(14px) scale(.9)}}
-#hint{position:absolute;left:0;right:0;bottom:240px;text-align:center;font-size:13px;letter-spacing:.25em;opacity:.65;text-transform:uppercase;display:none}
-#wave{position:absolute;left:0;right:0;bottom:0;width:100%;height:190px}
-#timer{position:absolute;left:30%;right:30%;bottom:26px;height:3px;border-radius:3px;background:rgba(255,255,255,.12);overflow:hidden;opacity:0;transition:opacity .3s}
-#timer.show{opacity:1}
-#timer i{display:block;height:100%;background:linear-gradient(90deg,var(--c1),var(--c3));transform-origin:left;transform:scaleX(0)}
+@keyframes wordIn{from{opacity:0;transform:translateY(12px) scale(.9)}}
+#hint{display:none}
+
+/* появление снизу */
+#orbwrap{position:absolute;left:50%;bottom:78px;width:180px;height:180px;margin-left:-90px;
+  opacity:0;transform:translateY(260px) scale(.35);
+  transition:transform .55s cubic-bezier(.5,0,.8,.4),opacity .35s}
+#sheet.show #orbwrap{opacity:1;transform:none;
+  transition:transform .85s cubic-bezier(.2,1.3,.3,1),opacity .35s}
+
+/* мягкое цветное свечение вокруг */
+#halo{position:absolute;inset:-32px;border-radius:50%;opacity:.5;will-change:transform;
+  background:conic-gradient(#00e5ff,#2979ff,#d500f9,#ff4081,#ffab40,#00e5ff);
+  filter:blur(30px);animation:rot 9s linear infinite}
+
+/* пульсация от голоса управляется из JS */
+#core{position:absolute;inset:0;will-change:transform}
+
+.orb{position:absolute;inset:0;border-radius:50%;overflow:hidden;
+  background:radial-gradient(circle at 50% 35%,rgba(70,90,210,.55),rgba(18,20,64,.7) 80%);
+  box-shadow:0 12px 40px rgba(90,60,255,.35)}
+
+/* плавающие цветные капли внутри */
+.blobs{position:absolute;inset:-20%;filter:blur(15px)}
+.b{position:absolute;border-radius:50%;will-change:transform}
+.b1{width:110px;height:110px;left:8%;top:14%;background:#00e5ff;animation:f1 6s ease-in-out infinite alternate}
+.b2{width:100px;height:100px;left:48%;top:8%;background:#2979ff;animation:f2 7.5s ease-in-out infinite alternate}
+.b3{width:108px;height:108px;left:16%;top:50%;background:#d500f9;animation:f3 8.5s ease-in-out infinite alternate}
+.b4{width:92px;height:92px;left:52%;top:46%;background:#ff4081;animation:f4 5.5s ease-in-out infinite alternate}
+.b5{width:62px;height:62px;left:38%;top:34%;background:#ffab40;animation:f5 6.5s ease-in-out infinite alternate}
+@keyframes f1{to{transform:translate(70px,50px) scale(1.25)}}
+@keyframes f2{to{transform:translate(-60px,60px) scale(.8)}}
+@keyframes f3{to{transform:translate(60px,-55px) scale(1.2)}}
+@keyframes f4{to{transform:translate(-65px,-45px) scale(1.3)}}
+@keyframes f5{from{transform:translate(-40px,30px)}to{transform:translate(45px,-35px) scale(1.4)}}
+
+/* стеклянный блик и край */
+.orb::before{content:"";position:absolute;left:14%;top:6%;width:58%;height:32%;border-radius:50%;
+  background:linear-gradient(to bottom,rgba(255,255,255,.8),rgba(255,255,255,0));
+  filter:blur(2px);transform:rotate(-16deg)}
+.orb::after{content:"";position:absolute;inset:0;border-radius:50%;
+  box-shadow:inset 0 0 0 1.5px rgba(255,255,255,.55),
+             inset 7px 9px 16px rgba(255,255,255,.32),
+             inset -8px -12px 20px rgba(0,0,0,.22),
+             inset 0 -10px 22px rgba(130,200,255,.35)}
+.glint{position:absolute;left:30%;right:30%;bottom:5%;height:12%;border-radius:50%;
+  background:radial-gradient(ellipse at center,rgba(255,255,255,.55),rgba(255,255,255,0) 70%);filter:blur(3px)}
+
+/* тонкое кольцо отсчёта 3 секунд */
+#ring{position:absolute;inset:-9px;width:198px;height:198px;transform:rotate(-90deg);opacity:0;transition:opacity .3s}
+#ring.show{opacity:1}
+#ring circle{fill:none;stroke:rgba(255,255,255,.65);stroke-width:2;stroke-linecap:round;
+  stroke-dasharray:616;stroke-dashoffset:0}
 </style>
 </head>
 <body>
@@ -119,13 +156,22 @@ button{background:linear-gradient(90deg,var(--c2),var(--c1));border:0;color:#001
   </div>
 </div>
 
-<div id="edge"><div class="ring glow"><i></i></div><div class="ring"><i></i></div></div>
 <div id="sheet">
-  <div id="shade"></div>
   <div id="hint"></div>
-  <div id="said"></div>
-  <canvas id="wave"></canvas>
-  <div id="timer"><i></i></div>
+  <div id="saidwrap"><div id="said"></div></div>
+  <div id="orbwrap">
+    <div id="halo"></div>
+    <div id="core">
+      <div class="orb">
+        <div class="blobs">
+          <div class="b b1"></div><div class="b b2"></div><div class="b b3"></div>
+          <div class="b b4"></div><div class="b b5"></div>
+        </div>
+        <div class="glint"></div>
+      </div>
+    </div>
+    <svg id="ring" viewBox="0 0 200 200"><circle id="ringc" cx="100" cy="100" r="98"/></svg>
+  </div>
 </div>
 
 <script>
@@ -138,7 +184,7 @@ if(OVERLAY)document.body.classList.add('overlay');
 
 const CFG={
   silenceMs:3000,
-    wake:/(д?ж[аеэи]рв[иы]?[сзш]?|[чх]арв[иы]с|jarvis)/,
+  wake:/(д?ж[аеэи]рв[иы]?[сзш]?|[чх]арв[иы]с|jarvis)/,
   sounds:{ack:'',prompt:''}
 };
 
@@ -310,11 +356,11 @@ async function runCommand(cmd){
 /* ---------- показ / скрытие ---------- */
 function showSheet(v){
   if(v){
-    native(true);                       // сделать окно видимым
-    $('sheet').classList.add('show');$('edge').classList.add('show');
+    native(true);
+    $('sheet').classList.add('show');
     startLoop();
   }else{
-    $('sheet').classList.remove('show');$('edge').classList.remove('show');
+    $('sheet').classList.remove('show');
     setTimeout(()=>{if(state==='idle'){stopLoop();native(false)}},900);
   }
 }
@@ -326,64 +372,34 @@ function renderSaid(text){
   prevWords=words.length;
 }
 
-/* ---------- волны (облегчённые: без shadowBlur, 30 кадров/с) ---------- */
-const cv=$('wave'),ctx=cv.getContext('2d');
-let W=0,H=0,running=false,amp=.05,spikeV=0,rms=0,lastDraw=0;
-function resize(){
-  const d=Math.min(devicePixelRatio||1,1.5);W=cv.clientWidth;H=cv.clientHeight;
-  cv.width=W*d;cv.height=H*d;ctx.setTransform(d,0,0,d,0,0);
-}
-addEventListener('resize',resize);
-const LAYERS=[
-  {c:'0,229,255',  sp:1.6,f:1.3,ph:0,  k:1.00},
-  {c:'41,121,255', sp:1.2,f:1.8,ph:1.5,k:.85},
-  {c:'213,0,249',  sp:-1.4,f:1.5,ph:3, k:.95},
-  {c:'255,64,129', sp:1.9,f:2.2,ph:4.2,k:.7},
-  {c:'255,171,64', sp:-1.0,f:2.6,ph:5.5,k:.5},
-];
-function spike(){spikeV=Math.min(1,spikeV+.55)}
-function startLoop(){if(running)return;running=true;resize();requestAnimationFrame(frame)}
-function stopLoop(){running=false;ctx.clearRect(0,0,W,H)}
+/* ---------- пульсация шара (лёгкая, 30 кадров/с) ---------- */
+const core=$('core'),halo=$('halo'),ring=$('ring'),ringc=$('ringc');
+let running=false,amp=.1,spikeV=0,rms=0,lastDraw=0;
+function spike(){spikeV=Math.min(1,spikeV+.6)}
+function startLoop(){if(running)return;running=true;requestAnimationFrame(frame)}
+function stopLoop(){running=false;core.style.transform='';ring.classList.remove('show')}
 function frame(ts){
   if(!running)return;
   requestAnimationFrame(frame);
   if(ts-lastDraw<33)return;
   lastDraw=ts;
-  if(!W){resize();if(!W)return}
   const t=ts/1000;
   let base;
-  if(speaking)base=.5+.22*Math.sin(t*9)*Math.sin(t*4.3);
-  else if(state==='busy')base=.38;
-  else base=.2+.06*Math.sin(t*2.4);
+  if(speaking)base=.45+.2*Math.sin(t*9)*Math.sin(t*4.3);
+  else if(state==='busy')base=.35+.08*Math.sin(t*5);
+  else base=.15+.05*Math.sin(t*2.4);
   spikeV*=.9;rms*=.86;
-  const target=base+spikeV*.55+rms*.5;
-  amp+=(target-amp)*.16;
+  const target=base+spikeV*.5+rms*.5;
+  amp+=(target-amp)*.18;
+  const s=Math.min(1.24,.94+amp*.3);
+  core.style.transform=`scale(${s.toFixed(3)})`;
+  halo.style.opacity=(.35+Math.min(1,amp)*.55).toFixed(2);
 
-  ctx.clearRect(0,0,W,H);
-  ctx.globalCompositeOperation='lighter';
-  ctx.lineJoin='round';
-  const mid=H*.62,A=H*.36*amp;
-  for(const L of LAYERS){
-    ctx.beginPath();
-    for(let x=0;x<=W+6;x+=6){
-      const nx=Math.min(x,W)/W,env=Math.pow(Math.sin(Math.PI*nx),2.4);
-      const a=nx*L.f*Math.PI*2+t*L.sp+L.ph;
-      const y=mid+(Math.sin(a)+.5*Math.sin(a*2.1+t*1.3))*env*A*L.k*2;
-      x?ctx.lineTo(x,y):ctx.moveTo(x,y);
-    }
-    // «свечение» = широкая полупрозрачная линия + тонкая яркая
-    ctx.lineWidth=9;ctx.strokeStyle=`rgba(${L.c},.16)`;ctx.stroke();
-    ctx.lineWidth=2.4;ctx.strokeStyle=`rgba(${L.c},.95)`;ctx.stroke();
-    ctx.lineTo(W,H);ctx.lineTo(0,H);ctx.closePath();
-    const g=ctx.createLinearGradient(0,mid-A,0,H);
-    g.addColorStop(0,`rgba(${L.c},.16)`);g.addColorStop(1,`rgba(${L.c},0)`);
-    ctx.fillStyle=g;ctx.fill();
-  }
-  const tm=$('timer');
   if(state==='active'&&timerDur&&!speaking){
-    tm.classList.add('show');
-    tm.firstElementChild.style.transform=`scaleX(${Math.max(0,1-(performance.now()-timerStart)/timerDur)})`;
-  }else tm.classList.remove('show');
+    ring.classList.add('show');
+    const left=Math.max(0,1-(performance.now()-timerStart)/timerDur);
+    ringc.style.strokeDashoffset=(616*(1-left)).toFixed(1);
+  }else ring.classList.remove('show');
 }
 
 window.JarvisCore={
@@ -412,23 +428,4 @@ if(!OVERLAY){
   }
   function stopWebRec(){recOn=false;try{rec&&rec.stop()}catch(e){}window.onNativeState({running:false,mic:true,overlay:false,notif:false})}
 
-  $('toggle').onchange=e=>{
-    const on=e.target.checked;
-    if(HAS('setEnabled'))Android.setEnabled(on);
-    else on?startWebRec():stopWebRec();
-  };
-  $('testBtn').onclick=()=>{
-    const words=$('testText').value.trim().split(/\s+/);let i=0;
-    const step=()=>{
-      i++;onSpeech(words.slice(0,i).join(' '),i===words.length);
-      if(i<words.length)setTimeout(step,450);
-    };step();
-  };
-  if(HAS('getState')){try{window.onNativeState(JSON.parse(Android.getState()))}catch(e){}}
-  else $('stateText').textContent='Выключен (тестовый режим браузера)';
-}
-if(window.speechSynthesis)speechSynthesis.getVoices();
-})();
-</script>
-</body>
-</html>
+  $('toggle')
