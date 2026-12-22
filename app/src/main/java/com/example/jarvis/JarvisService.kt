@@ -1,19 +1,28 @@
 package com.example.jarvis
 
-import android.app.*
+import android.annotation.SuppressLint
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.net.Uri
-import android.os.*
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
 import android.webkit.WebView
-import android.webkit.WebViewClient
 import org.json.JSONArray
 import org.json.JSONObject
 import org.vosk.Model
@@ -24,208 +33,274 @@ import org.vosk.android.StorageService
 import java.io.IOException
 import java.util.Locale
 
-class JarvisService : Service(), TextToSpeech.OnInitListener {
+/** Открывает установленное приложение: сначала по списку пакетов, потом по названию. */
+fun launchApp(ctx: Context, query: String, pkgsJson: String): Boolean {
+    val pm = ctx.packageManager
+
+    fun go(pkg: String): Boolean {
+        val i = pm.getLaunchIntentForPackage(pkg) ?: return false
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return try {
+            ctx.startActivity(i)
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    try {
+        val arr = JSONArray(pkgsJson)
+        for (n in 0 until arr.length()) {
+            if (go(arr.getString(n))) return true
+        }
+    } catch (e: Exception) {
+    }
+
+    val q = query.lowercase().trim()
+    if (q.length >= 2) {
+        val main = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        for (ri in pm.queryIntentActivities(main, 0)) {
+            val label = ri.loadLabel(pm).toString().lowercase()
+            if (label.contains(q) && go(ri.activityInfo.packageName)) return true
+        }
+    }
+    return false
+}
+
+class JarvisService : Service(), RecognitionListener {
 
     companion object {
-        @Volatile var running = false
-        @Volatile var debug = "запуск…"
+        @Volatile var running: Boolean = false
+        @Volatile var debug: String = ""
     }
 
     private val main = Handler(Looper.getMainLooper())
-    private lateinit var wm: WindowManager
+    private var wm: WindowManager? = null
     private var web: WebView? = null
-    private var overlayReady = false
     private var model: Model? = null
     private var speech: SpeechService? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
-    private var alive = false
-    private var lastPartial = ""
 
-    private fun dbg(s: String) {
-        debug = "оверлей: ${if (overlayReady) "ок" else "НЕ загружен"} · $s"
-    }
+    override fun onBind(intent: Intent?): IBinder? = null
 
-    override fun onBind(i: Intent?): IBinder? = null
-
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val nm = getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel("jarvis", "Джарвис", NotificationManager.IMPORTANCE_LOW))
-        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        val n = Notification.Builder(this, "jarvis")
-            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentTitle("Джарвис слушает")
-            .setContentText("Скажите «Джарвис»")
-            .setContentIntent(open).setOngoing(true).build()
-        startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
-
-        if (!alive) {
-            alive = true; running = true
-            dbg("запускаюсь…")
-            wm = getSystemService(WINDOW_SERVICE) as WindowManager
-            tts = TextToSpeech(this, this)
-            main.postDelayed({
-                if (alive) { addOverlay(); loadModel() }
-            }, 400)
-        }
-        return START_STICKY
-    }
-
-    /* ---------- Оверлей ---------- */
-    private fun addOverlay() {
-        val w = WebView(applicationContext).apply {
-            setBackgroundColor(Color.TRANSPARENT)
-            settings.javaScriptEnabled = true
-            settings.mediaPlaybackRequiresUserGesture = false
-            addJavascriptInterface(Bridge(), "Android")
-            webViewClient = object : WebViewClient() {
-                override fun onPageFinished(view: WebView?, url: String?) { overlayReady = true }
-            }
-            visibility = View.INVISIBLE
-            loadUrl("file:///android_asset/jarvis.html?mode=overlay")
-        }
-        val lp = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
-            PixelFormat.TRANSLUCENT
-        )
+    override fun onCreate() {
+        super.onCreate()
         try {
-            wm.addView(w, lp)
-            w.onResume()
-            w.resumeTimers()
-            web = w
+            startFg()
         } catch (e: Exception) {
-            dbg("ОШИБКА оверлея: ${e.message}")
+            debug = "ОШИБКА службы: ${e.message}"
+            stopSelf()
+            return
+        }
+        running = true
+        debug = "запускаюсь…"
+        createOverlay()
+        initTts()
+        loadModel()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+
+    private fun startFg() {
+        val chId = "jarvis"
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(
+            NotificationChannel(chId, "Jarvis", NotificationManager.IMPORTANCE_LOW)
+        )
+        val n = Notification.Builder(this, chId)
+            .setContentTitle("Jarvis слушает")
+            .setContentText("Скажите «Джарвис»")
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setOngoing(true)
+            .build()
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+        } else {
+            startForeground(1, n)
         }
     }
 
-    private fun js(code: String) = main.post { web?.evaluateJavascript(code, null) }
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun createOverlay() {
+        try {
+            val manager = getSystemService(WINDOW_SERVICE) as WindowManager
+            wm = manager
+            val w = WebView(this)
+            w.setBackgroundColor(Color.TRANSPARENT)
+            w.settings.javaScriptEnabled = true
+            w.settings.domStorageEnabled = true
+            w.settings.mediaPlaybackRequiresUserGesture = false
+            w.webChromeClient = WebChromeClient()
+            w.addJavascriptInterface(Bridge(), "Android")
+            w.visibility = View.INVISIBLE
 
-    /* ---------- Офлайн-распознавание Vosk ---------- */
+            val h = (380 * resources.displayMetrics.density).toInt()
+            val lp = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                h,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            )
+            lp.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            manager.addView(w, lp)
+            web = w
+            w.loadUrl("file:///android_asset/jarvis.html?mode=overlay")
+        } catch (e: Exception) {
+            debug = "оверлей: НЕ загружен (${e.message})"
+        }
+    }
+
+    private fun initTts() {
+        tts = TextToSpeech(this) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                val t = tts
+                if (t != null) {
+                    t.language = Locale("ru", "RU")
+                    t.setPitch(0.8f)
+                    t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                        override fun onStart(utteranceId: String?) {}
+                        override fun onDone(utteranceId: String?) {
+                            ttsDone(utteranceId ?: "")
+                        }
+                        @Deprecated("Deprecated in Java")
+                        override fun onError(utteranceId: String?) {
+                            ttsDone(utteranceId ?: "")
+                        }
+                    })
+                    ttsReady = true
+                }
+            }
+        }
+    }
+
     private fun loadModel() {
-        dbg("распаковываю голосовую модель (первый раз до минуты)…")
-        StorageService.unpack(this, "model", "model",
+        debug = "распаковываю голосовую модель…"
+        StorageService.unpack(
+            this, "model", "model",
             { m: Model ->
                 model = m
-                if (alive) startVosk()
+                main.post { startListening() }
             },
-            { e: IOException -> dbg("ОШИБКА модели: ${e.message}") }
+            { e: IOException ->
+                debug = "ОШИБКА модели: ${e.message}"
+            }
         )
     }
 
-    private fun startVosk() {
-        if (!alive) return
+    private fun startListening() {
         try {
-            speech?.stop()
-            speech?.shutdown()
-            val rec = Recognizer(model, 16000.0f)
-            speech = SpeechService(rec, 16000.0f)
-            speech?.startListening(listener)
-            dbg("микрофон включён, говорите")
+            val m = model ?: return
+            val rec = Recognizer(m, 16000.0f)
+            val s = SpeechService(rec, 16000.0f)
+            speech = s
+            s.startListening(this)
+            debug = "слушаю… скажите «Джарвис»"
         } catch (e: Exception) {
-            dbg("ОШИБКА микрофона: ${e.message}")
-            main.postDelayed({ startVosk() }, 3000)
+            debug = "ОШИБКА микрофона: ${e.message}"
         }
     }
 
-    private val listener = object : RecognitionListener {
-        override fun onPartialResult(hypothesis: String?) {
-            val t = try { JSONObject(hypothesis ?: "").optString("partial") } catch (e: Exception) { "" }
-            if (t.isNotEmpty() && t != lastPartial) {
-                lastPartial = t
-                dbg("слышу: $t")
-                js("window.JarvisCore&&JarvisCore.onSpeech(${JSONObject.quote(t)},false)")
-            }
+    private fun parse(h: String?, key: String): String {
+        return try {
+            JSONObject(h ?: "{}").optString(key, "")
+        } catch (e: Exception) {
+            ""
         }
-
-        override fun onResult(hypothesis: String?) {
-            lastPartial = ""
-            val t = try { JSONObject(hypothesis ?: "").optString("text") } catch (e: Exception) { "" }
-            if (t.isNotEmpty()) {
-                dbg("итог: $t")
-                js("window.JarvisCore&&JarvisCore.onSpeech(${JSONObject.quote(t)},true)")
-            }
-        }
-
-        override fun onFinalResult(hypothesis: String?) {}
-
-        override fun onError(exception: Exception?) {
-            dbg("ОШИБКА: ${exception?.message}")
-            main.postDelayed({ startVosk() }, 3000)
-        }
-
-        override fun onTimeout() {}
     }
 
-    /* ---------- Голос ---------- */
-    override fun onInit(status: Int) {
-        if (status != TextToSpeech.SUCCESS) return
-        tts?.language = Locale("ru", "RU")
-        tts?.setPitch(0.8f)
-        tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(id: String?) {}
-            override fun onDone(id: String?) { js("window.JarvisCore&&JarvisCore.onTtsDone($id)") }
-            @Deprecated("") override fun onError(id: String?) { js("window.JarvisCore&&JarvisCore.onTtsDone($id)") }
-        })
-        ttsReady = true
+    private fun push(text: String, fin: Boolean) {
+        if (text.isEmpty() && !fin) return
+        if (text.isNotEmpty()) debug = "слышу: $text"
+        val js = "if(window.JarvisCore){JarvisCore.onSpeech(" +
+            JSONObject.quote(text) + "," + fin + ");}"
+        main.post { web?.evaluateJavascript(js, null) }
     }
 
-    /* ---------- Мост JS → Android ---------- */
+    override fun onPartialResult(hypothesis: String?) {
+        push(parse(hypothesis, "partial"), false)
+    }
+
+    override fun onResult(hypothesis: String?) {
+        push(parse(hypothesis, "text"), true)
+    }
+
+    override fun onFinalResult(hypothesis: String?) {
+        push(parse(hypothesis, "text"), true)
+    }
+
+    override fun onError(exception: Exception?) {
+        debug = "ОШИБКА: ${exception?.message}"
+    }
+
+    override fun onTimeout() {}
+
+    private fun doSpeak(text: String, id: String) {
+        val t = tts
+        if (t == null || !ttsReady) {
+            ttsDone(id)
+            return
+        }
+        speech?.setPause(true)
+        val r = t.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
+        if (r != TextToSpeech.SUCCESS) ttsDone(id)
+    }
+
+    private fun ttsDone(id: String) {
+        main.post {
+            speech?.setPause(false)
+            web?.evaluateJavascript(
+                "if(window.JarvisCore){JarvisCore.onTtsDone(" + JSONObject.quote(id) + ");}",
+                null
+            )
+        }
+    }
+
     inner class Bridge {
-        @JavascriptInterface fun setActive(v: Boolean) {
-            main.post { web?.visibility = if (v) View.VISIBLE else View.INVISIBLE }
+        @JavascriptInterface
+        fun setActive(on: Boolean) {
+            main.post { web?.visibility = if (on) View.VISIBLE else View.INVISIBLE }
         }
 
-        @JavascriptInterface fun speak(text: String, id: Int) {
-            main.post {
-                if (!ttsReady) js("window.JarvisCore&&JarvisCore.onTtsDone($id)")
-                else tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, id.toString())
+        @JavascriptInterface
+        fun speak(text: String, id: String) {
+            main.post { doSpeak(text, id) }
+        }
+
+        @JavascriptInterface
+        fun openUrl(url: String) {
+            try {
+                val i = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(i)
+            } catch (e: Exception) {
             }
         }
 
-        @JavascriptInterface fun openUrl(url: String) {
-            launch(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-        }
-
-        @JavascriptInterface fun openApp(query: String, pkgsJson: String): Boolean {
-            val pm = packageManager
-            val arr = JSONArray(pkgsJson)
-            for (i in 0 until arr.length()) {
-                val li = pm.getLaunchIntentForPackage(arr.getString(i))
-                if (li != null) return launch(li)
-            }
-            val q = query.lowercase().trim()
-            val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-            val best = pm.queryIntentActivities(launcher, 0)
-                .map { it to it.loadLabel(pm).toString().lowercase() }
-                .filter { (_, l) -> l == q || l.contains(q) || (l.length > 2 && q.contains(l)) }
-                .minByOrNull { (_, l) -> if (l == q) 0 else if (l.startsWith(q)) 1 else 2 }
-                ?: return false
-            val ai = best.first.activityInfo
-            return launch(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-                .setClassName(ai.packageName, ai.name))
+        @JavascriptInterface
+        fun openApp(query: String, pkgsJson: String): Boolean {
+            return launchApp(this@JarvisService, query, pkgsJson)
         }
     }
-
-    private fun launch(i: Intent): Boolean = try {
-        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-        startActivity(i); true
-    } catch (e: Exception) { false }
 
     override fun onDestroy() {
-        alive = false; running = false
-        main.removeCallbacksAndMessages(null)
-        try { speech?.stop(); speech?.shutdown() } catch (_: Exception) {}
-        try { model?.close() } catch (_: Exception) {}
-        tts?.shutdown()
-        web?.let {
-            try { wm.removeView(it) } catch (_: Exception) {}
-            it.destroy()
-        }
+        running = false
+        debug = ""
+        try { speech?.stop(); speech?.shutdown() } catch (e: Exception) {}
+        try { model?.close() } catch (e: Exception) {}
+        try { tts?.stop(); tts?.shutdown() } catch (e: Exception) {}
+        try {
+            val w = web
+            if (w != null) {
+                wm?.removeView(w)
+                w.destroy()
+            }
+        } catch (e: Exception) {}
+        web = null
         super.onDestroy()
     }
 }
